@@ -7,7 +7,7 @@ int main(void) {
 
     // Run command loop
     while (status) {
-        printf("mysh> ");
+        printf("harish> ");
         line = read_line();
         args = split_line(line);
         status = execute(args);
