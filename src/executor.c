@@ -76,7 +76,10 @@ void init_signals(void) {
     sigaction(SIGINT, &sa, NULL);
     signal(SIGTSTP, SIG_IGN);
 
-    // Setup SIGCHLD to clean up background processes
+    // Ignore terminal control signals so tcsetpgrp() doesn't suspend harish
+    signal(SIGTTOU, SIG_IGN);
+    signal(SIGTTIN, SIG_IGN);
+
     struct sigaction sa_chld;
     sa_chld.sa_handler = sigchld_handler;
     sigemptyset(&sa_chld.sa_mask);
@@ -85,7 +88,16 @@ void init_signals(void) {
 }
 
 // Helper to execute a single command (handles I/O redirection internally)
-static void execute_single_command(char **args) {
+static void execute_single_command(char **args, int bg) {
+    (void)bg; // Parameter no longer needed inside child
+    
+    // Put child into its own process group
+    setpgid(0, 0);
+
+    // Always restore default signals so commands respond to signals when in foreground
+    signal(SIGINT, SIG_DFL);
+    signal(SIGTSTP, SIG_DFL);
+
     int i = 0;
     int redirect_idx = -1;
 
@@ -190,7 +202,7 @@ int execute_pipeline(char **args, int bg) {
                 close(pipefds[j]);
             }
 
-            execute_single_command(cmds[i]);
+            execute_single_command(cmds[i], bg);
         } else if (pid < 0) {
             perror("harish: fork error");
             return 1;
@@ -249,31 +261,39 @@ int execute(char **args) {
     }
 
     if (strcmp(args[0], "fg") == 0) {
-        if (args[1] == NULL) {
-            fprintf(stderr, "harish: expected job id\n");
+        if (strcmp(args[0], "fg") == 0) {
+            if (args[1] == NULL) {
+                fprintf(stderr, "harish: expected job id\n");
+                return 1;
+            }
+
+            int jid = atoi(args[1]);
+            pid_t target_pid = -1;
+
+            for (int i = 0; i < MAX_JOBS; i++) {
+                if (jobs_list[i].active && jobs_list[i].id == jid) {
+                    target_pid = jobs_list[i].pid;
+                    printf("%s\n", jobs_list[i].cmd);
+                    break;
+                }
+            }
+
+            if (target_pid != -1) {
+                // Hand terminal control to the job's process group
+                tcsetpgrp(STDIN_FILENO, target_pid);
+
+                int status;
+                waitpid(target_pid, &status, WUNTRACED);
+
+                // Reclaim terminal control for harish
+                tcsetpgrp(STDIN_FILENO, getpgrp());
+
+                remove_job(target_pid);
+            } else {
+                fprintf(stderr, "harish: no such job\n");
+            }
             return 1;
         }
-
-        int jid = atoi(args[1]);
-        pid_t target_pid = -1;
-
-        // Find the matching PID for the requested Job ID
-        for (int i = 0; i < MAX_JOBS; i++) {
-            if (jobs_list[i].active && jobs_list[i].id == jid) {
-                target_pid = jobs_list[i].pid;
-                printf("%s\n", jobs_list[i].cmd); // Print the command coming to foreground
-                break;
-            }
-        }
-
-        if (target_pid != -1) {
-            int status;
-            waitpid(target_pid, &status, WUNTRACED); // Block until it finishes
-            remove_job(target_pid); // Remove it once it completes
-        } else {
-            fprintf(stderr, "harish: no such job\n");
-        }
-        return 1;
     }
     
     // Check for background execution '&'
@@ -301,23 +321,29 @@ int execute(char **args) {
         return execute_pipeline(args, bg);
     }
 
-    // Single command execution without pipes
     pid_t pid = fork();
     if (pid == 0) {
-        execute_single_command(args);
+        execute_single_command(args, bg);
     } else if (pid < 0) {
         perror("harish");
     } else {
+        // Ensure child process group is set in parent to avoid race condition
+        setpgid(pid, pid);
+
         if (!bg) {
-            // Foreground process: block and wait
+            // Give terminal control to foreground child
+            tcsetpgrp(STDIN_FILENO, pid);
+
             int status;
             do {
                 waitpid(pid, &status, WUNTRACED);
             } while (!WIFEXITED(status) && !WIFSIGNALED(status));
+
+            // Reclaim terminal control for harish
+            tcsetpgrp(STDIN_FILENO, getpgrp());
         } else {
-       	    // Background process: add to jobs tracking
-            add_job(pid, args); 
-	}
+            add_job(pid, args);
+        }
     }
 
     return 1;
