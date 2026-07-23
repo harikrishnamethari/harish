@@ -39,11 +39,13 @@ char **split_line(char *line) {
         }
         if (*read_ptr == '\0') break;
 
-        // Handle operators (|, >>, >, <) as distinct tokens
+        // Handle operators (|, >>, >, <, &, &&, ||) as distinct tokens
         if (*read_ptr == '|' || *read_ptr == '>' || *read_ptr == '<' || *read_ptr == '&') {
             int len = 1;
-            if (*read_ptr == '>' && *(read_ptr + 1) == '>') {
-                len = 2; // Handle '>>'
+            if ((*read_ptr == '>' && *(read_ptr + 1) == '>') ||
+                (*read_ptr == '&' && *(read_ptr + 1) == '&') ||
+                (*read_ptr == '|' && *(read_ptr + 1) == '|')) {
+                len = 2; // Handle '>>', '&&', '||'
             }
             char *op = malloc(len + 1);
             strncpy(op, read_ptr, len);
