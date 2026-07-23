@@ -1,6 +1,6 @@
 #include "../include/shell.h"
 
-int main(int argc, char **argv) {
+int main(void) {
     char *line;
     char **args;
     int status = 1;
