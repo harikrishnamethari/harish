@@ -139,12 +139,11 @@ static void execute_single_command(char **args, int bg) {
     exit(EXIT_FAILURE);
 }
 
-// Executes commands connected by pipes (|)
+// Executes commands connected by pipes (|) and returns last command's exit code
 int execute_pipeline(char **args, int bg) {
     int i = 0;
     int num_cmds = 0;
 
-    // Count commands split by '|'
     while (args[i] != NULL) {
         if (i == 0 || strcmp(args[i-1], "|") == 0) {
             num_cmds++;
@@ -152,7 +151,6 @@ int execute_pipeline(char **args, int bg) {
         i++;
     }
 
-    // Array to keep track of command start pointers
     char ***cmds = malloc(num_cmds * sizeof(char**));
     int cmd_idx = 0;
     cmds[cmd_idx++] = &args[0];
@@ -160,7 +158,7 @@ int execute_pipeline(char **args, int bg) {
     i = 0;
     while (args[i] != NULL) {
         if (strcmp(args[i], "|") == 0) {
-            args[i] = NULL; // Terminate previous command's args
+            args[i] = NULL;
             cmds[cmd_idx++] = &args[i+1];
         }
         i++;
@@ -175,13 +173,11 @@ int execute_pipeline(char **args, int bg) {
         }
     }
 
-    int status;
-    pid_t pid;
+    pid_t *pids = malloc(num_cmds * sizeof(pid_t));
 
     for (i = 0; i < num_cmds; i++) {
-        pid = fork();
-        if (pid == 0) {
-            // If not first command, redirect stdin from previous pipe
+        pids[i] = fork();
+        if (pids[i] == 0) {
             if (i != 0) {
                 if (dup2(pipefds[(i - 1) * 2], STDIN_FILENO) < 0) {
                     perror("harish");
@@ -189,7 +185,6 @@ int execute_pipeline(char **args, int bg) {
                 }
             }
 
-            // If not last command, redirect stdout to current pipe
             if (i != num_cmds - 1) {
                 if (dup2(pipefds[i * 2 + 1], STDOUT_FILENO) < 0) {
                     perror("harish");
@@ -197,105 +192,109 @@ int execute_pipeline(char **args, int bg) {
                 }
             }
 
-            // Close all pipe copies in child
             for (int j = 0; j < 2 * (num_cmds - 1); j++) {
                 close(pipefds[j]);
             }
 
             execute_single_command(cmds[i], bg);
-        } else if (pid < 0) {
+        } else if (pids[i] < 0) {
             perror("harish: fork error");
+            free(cmds);
+            free(pids);
             return 1;
         }
     }
 
-    // Close all pipes in parent
     for (i = 0; i < 2 * (num_cmds - 1); i++) {
         close(pipefds[i]);
     }
 
-    // Only wait if it's not a background process
+    int last_status = 0;
     if (!bg) {
         for (i = 0; i < num_cmds; i++) {
-            wait(&status);
+            int status;
+            waitpid(pids[i], &status, WUNTRACED);
+            if (i == num_cmds - 1) {
+                if (WIFEXITED(status)) last_status = WEXITSTATUS(status);
+                else last_status = 1;
+            }
         }
     } else {
-        // Track the final PID of the pipeline
-        add_job(pid, cmds[0]); 
+        add_job(pids[num_cmds - 1], cmds[0]);
     }
 
     free(cmds);
-    return 1;
+    free(pids);
+    return last_status;
 }
 
-int execute(char **args) {
-    if (args[0] == NULL) {
-        return 1;
-    }
+// Executes a single command unit (pipeline or standalone) and returns exit status
+static int execute_subcommand(char **args) {
+    if (args[0] == NULL) return 0;
 
-    // --- Built-in Commands ---
-    if (strcmp(args[0], "exit") == 0) return 0;
-
+    // Built-in exit signal
+    if (strcmp(args[0], "exit") == 0) return -999;
+    
     if (strcmp(args[0], "help") == 0) {
         printf("harish - A custom shell for SDE placements\n");
-        printf("Built-in commands: cd, help, exit\n");
-        return 1;
+        printf("Built-in commands: cd, help, exit, jobs, fg\n");
+        return 0;
     }
 
     if (strcmp(args[0], "cd") == 0) {
         if (args[1] == NULL) {
             fprintf(stderr, "harish: expected argument to \"cd\"\n");
+            return 1;
         } else {
-            if (chdir(args[1]) != 0) perror("harish");
+            if (chdir(args[1]) != 0) {
+                perror("harish");
+                return 1;
+            }
         }
-        return 1;
+        return 0;
     }
-    
+
     if (strcmp(args[0], "jobs") == 0) {
         for (int i = 0; i < MAX_JOBS; i++) {
             if (jobs_list[i].active) {
                 printf("[%d] %d Running\t%s\n", jobs_list[i].id, jobs_list[i].pid, jobs_list[i].cmd);
             }
         }
-        return 1;
+        return 0;
     }
 
     if (strcmp(args[0], "fg") == 0) {
-        if (strcmp(args[0], "fg") == 0) {
-            if (args[1] == NULL) {
-                fprintf(stderr, "harish: expected job id\n");
-                return 1;
+        if (args[1] == NULL) {
+            fprintf(stderr, "harish: expected job id\n");
+            return 1;
+        }
+        
+        int jid = atoi(args[1]);
+        pid_t target_pid = -1;
+        
+        for (int i = 0; i < MAX_JOBS; i++) {
+            if (jobs_list[i].active && jobs_list[i].id == jid) {
+                target_pid = jobs_list[i].pid;
+                printf("%s\n", jobs_list[i].cmd);
+                break;
             }
+        }
 
-            int jid = atoi(args[1]);
-            pid_t target_pid = -1;
+        if (target_pid != -1) {
+            tcsetpgrp(STDIN_FILENO, target_pid);
 
-            for (int i = 0; i < MAX_JOBS; i++) {
-                if (jobs_list[i].active && jobs_list[i].id == jid) {
-                    target_pid = jobs_list[i].pid;
-                    printf("%s\n", jobs_list[i].cmd);
-                    break;
-                }
-            }
+            int status;
+            waitpid(target_pid, &status, WUNTRACED);
 
-            if (target_pid != -1) {
-                // Hand terminal control to the job's process group
-                tcsetpgrp(STDIN_FILENO, target_pid);
-
-                int status;
-                waitpid(target_pid, &status, WUNTRACED);
-
-                // Reclaim terminal control for harish
-                tcsetpgrp(STDIN_FILENO, getpgrp());
-
-                remove_job(target_pid);
-            } else {
-                fprintf(stderr, "harish: no such job\n");
-            }
+            tcsetpgrp(STDIN_FILENO, getpgrp());
+            remove_job(target_pid);
+            return WIFEXITED(status) ? WEXITSTATUS(status) : 0;
+        } else {
+            fprintf(stderr, "harish: no such job\n");
             return 1;
         }
     }
-    
+
     // Check for background execution '&'
     int bg = 0;
     int last_idx = 0;
@@ -303,7 +302,7 @@ int execute(char **args) {
     
     if (last_idx > 0 && strcmp(args[last_idx - 1], "&") == 0) {
         bg = 1;
-        args[last_idx - 1] = NULL; // Remove '&' so execvp doesn't see it
+        args[last_idx - 1] = NULL;
     }
 
     // Check if pipeline is present
@@ -321,17 +320,17 @@ int execute(char **args) {
         return execute_pipeline(args, bg);
     }
 
+    // Single command execution
     pid_t pid = fork();
     if (pid == 0) {
         execute_single_command(args, bg);
     } else if (pid < 0) {
         perror("harish");
+        return 1;
     } else {
-        // Ensure child process group is set in parent to avoid race condition
         setpgid(pid, pid);
 
         if (!bg) {
-            // Give terminal control to foreground child
             tcsetpgrp(STDIN_FILENO, pid);
 
             int status;
@@ -339,11 +338,52 @@ int execute(char **args) {
                 waitpid(pid, &status, WUNTRACED);
             } while (!WIFEXITED(status) && !WIFSIGNALED(status));
 
-            // Reclaim terminal control for harish
             tcsetpgrp(STDIN_FILENO, getpgrp());
+
+            if (WIFEXITED(status)) return WEXITSTATUS(status);
+            return 1;
         } else {
             add_job(pid, args);
+            return 0;
         }
+    }
+
+    return 0;
+}
+// Top-level execution handler for logical operator chaining (&&, ||)
+int execute(char **args) {
+    if (args[0] == NULL) return 1;
+
+    int i = 0;
+    int cmd_start = 0;
+    int last_status = 0;
+    int execute_next = 1;
+
+    while (args[i] != NULL) {
+        if (strcmp(args[i], "&&") == 0 || strcmp(args[i], "||") == 0) {
+            char *op = args[i];
+            args[i] = NULL; // Terminate current subcommand arguments
+
+            if (execute_next) {
+                last_status = execute_subcommand(&args[cmd_start]);
+                if (last_status == -999) return 0; // Shell exit requested
+            }
+
+            if (strcmp(op, "&&") == 0) {
+                execute_next = (last_status == 0);
+            } else if (strcmp(op, "||") == 0) {
+                execute_next = (last_status != 0);
+            }
+
+            cmd_start = i + 1;
+        }
+        i++;
+    }
+
+    // Execute final subcommand in chain
+    if (execute_next && args[cmd_start] != NULL) {
+        last_status = execute_subcommand(&args[cmd_start]);
+        if (last_status == -999) return 0;
     }
 
     return 1;
