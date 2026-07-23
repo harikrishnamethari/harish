@@ -12,7 +12,7 @@ int execute(char **args) {
     }
 
     if (strcmp(args[0], "help") == 0) {
-        printf("mysh - A simple custom shell\n");
+        printf("harish - A simple custom shell\n");
         printf("Type program names and arguments, and hit enter.\n");
         printf("Built-in commands: cd, help, exit\n");
         return 1;
@@ -20,10 +20,10 @@ int execute(char **args) {
 
     if (strcmp(args[0], "cd") == 0) {
         if (args[1] == NULL) {
-            fprintf(stderr, "mysh: expected argument to \"cd\"\n");
+            fprintf(stderr, "harish: expected argument to \"cd\"\n");
         } else {
             if (chdir(args[1]) != 0) {
-                perror("mysh");
+                perror("harish");
             }
         }
         return 1;
@@ -35,12 +35,12 @@ int execute(char **args) {
     if (pid == 0) {
         // Child process: execute the program
         if (execvp(args[0], args) == -1) {
-            perror("mysh");
+            perror("harish");
         }
         exit(EXIT_FAILURE);
     } else if (pid < 0) {
         // Error forking
-        perror("mysh");
+        perror("harish");
     } else {
         // Parent process: wait for the child to complete
         int status;
