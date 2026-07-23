@@ -40,7 +40,7 @@ char **split_line(char *line) {
         if (*read_ptr == '\0') break;
 
         // Handle operators (|, >>, >, <) as distinct tokens
-        if (*read_ptr == '|' || *read_ptr == '>' || *read_ptr == '<') {
+        if (*read_ptr == '|' || *read_ptr == '>' || *read_ptr == '<' || *read_ptr == '&') {
             int len = 1;
             if (*read_ptr == '>' && *(read_ptr + 1) == '>') {
                 len = 2; // Handle '>>'
@@ -54,7 +54,7 @@ char **split_line(char *line) {
             // Standard word token
             char *start = read_ptr;
             while (*read_ptr != '\0' && !strchr(TOK_DELIM, *read_ptr) &&
-                   *read_ptr != '|' && *read_ptr != '>' && *read_ptr != '<') {
+                   *read_ptr != '|' && *read_ptr != '>' && *read_ptr != '<' && || *read_ptr != '&') {
                 read_ptr++;
             }
             int len = read_ptr - start;
