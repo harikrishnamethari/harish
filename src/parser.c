@@ -27,7 +27,7 @@ char **split_line(char *line) {
     char *token;
 
     if (!tokens) {
-        fprintf(stderr, "mysh: allocation error\n");
+        fprintf(stderr, "harish: allocation error\n");
         exit(EXIT_FAILURE);
     }
 
@@ -41,7 +41,7 @@ char **split_line(char *line) {
             bufsize += TOK_BUFSIZE;
             tokens = realloc(tokens, bufsize * sizeof(char*));
             if (!tokens) {
-                fprintf(stderr, "mysh: allocation error\n");
+                fprintf(stderr, "harish: allocation error\n");
                 exit(EXIT_FAILURE);
             }
         }
