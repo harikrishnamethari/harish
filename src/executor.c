@@ -3,6 +3,50 @@
 #include <signal.h>
 #include <errno.h>
 
+#define MAX_JOBS 100
+
+// Define the Job structure
+typedef struct {
+    int id;
+    pid_t pid;
+    char cmd[256];
+    int active;
+} Job;
+
+Job jobs_list[MAX_JOBS];
+int job_counter = 1;
+
+// Helper to track a new background job
+void add_job(pid_t pid, char **args) {
+    for (int i = 0; i < MAX_JOBS; i++) {
+        if (!jobs_list[i].active) {
+            jobs_list[i].id = job_counter++;
+            jobs_list[i].pid = pid;
+            jobs_list[i].cmd[0] = '\0';
+
+            // Reconstruct the command string for displaying
+            for (int j = 0; args[j] != NULL; j++) {
+                strncat(jobs_list[i].cmd, args[j], 255 - strlen(jobs_list[i].cmd) - 1);
+                strncat(jobs_list[i].cmd, " ", 255 - strlen(jobs_list[i].cmd) - 1);
+            }
+
+            jobs_list[i].active = 1;
+            printf("[%d] %d\n", jobs_list[i].id, jobs_list[i].pid);
+            return;
+        }
+    }
+}
+
+// Helper to untrack a finished job
+void remove_job(pid_t pid) {
+    for (int i = 0; i < MAX_JOBS; i++) {
+        if (jobs_list[i].active && jobs_list[i].pid == pid) {
+            jobs_list[i].active = 0;
+            return;
+        }
+    }
+}
+
 // Dummy handler to catch SIGINT and keep parent shell alive
 void sigint_handler(int sig) {
     (void)sig;
@@ -12,9 +56,15 @@ void sigint_handler(int sig) {
 // Handler to reap background processes and prevent zombies
 void sigchld_handler(int sig) {
     (void)sig;
-    int saved_errno = errno; // Save errno in case waitpid changes it
+    int saved_errno = errno;
+    pid_t pid;
+    
     // WNOHANG forces waitpid to return immediately if no child has exited
-    while (waitpid(-1, NULL, WNOHANG) > 0);
+    // We capture the returned PID to remove it from our active jobs list
+    while ((pid = waitpid(-1, NULL, WNOHANG)) > 0) {
+        remove_job(pid);
+    }
+    
     errno = saved_errno;
 }
 
@@ -158,7 +208,8 @@ int execute_pipeline(char **args, int bg) {
             wait(&status);
         }
     } else {
-        printf("[Background Pipeline started]\n");
+        // Track the final PID of the pipeline
+        add_job(pid, cmds[0]); 
     }
 
     free(cmds);
@@ -184,6 +235,43 @@ int execute(char **args) {
             fprintf(stderr, "harish: expected argument to \"cd\"\n");
         } else {
             if (chdir(args[1]) != 0) perror("harish");
+        }
+        return 1;
+    }
+    
+    if (strcmp(args[0], "jobs") == 0) {
+        for (int i = 0; i < MAX_JOBS; i++) {
+            if (jobs_list[i].active) {
+                printf("[%d] %d Running\t%s\n", jobs_list[i].id, jobs_list[i].pid, jobs_list[i].cmd);
+            }
+        }
+        return 1;
+    }
+
+    if (strcmp(args[0], "fg") == 0) {
+        if (args[1] == NULL) {
+            fprintf(stderr, "harish: expected job id\n");
+            return 1;
+        }
+
+        int jid = atoi(args[1]);
+        pid_t target_pid = -1;
+
+        // Find the matching PID for the requested Job ID
+        for (int i = 0; i < MAX_JOBS; i++) {
+            if (jobs_list[i].active && jobs_list[i].id == jid) {
+                target_pid = jobs_list[i].pid;
+                printf("%s\n", jobs_list[i].cmd); // Print the command coming to foreground
+                break;
+            }
+        }
+
+        if (target_pid != -1) {
+            int status;
+            waitpid(target_pid, &status, WUNTRACED); // Block until it finishes
+            remove_job(target_pid); // Remove it once it completes
+        } else {
+            fprintf(stderr, "harish: no such job\n");
         }
         return 1;
     }
@@ -227,9 +315,9 @@ int execute(char **args) {
                 waitpid(pid, &status, WUNTRACED);
             } while (!WIFEXITED(status) && !WIFSIGNALED(status));
         } else {
-            // Background process: print PID and return to prompt immediately
-            printf("[Background PID: %d]\n", pid);
-        }
+       	    // Background process: add to jobs tracking
+            add_job(pid, args); 
+	}
     }
 
     return 1;
