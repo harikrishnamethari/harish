@@ -11,9 +11,10 @@
 char *read_line(void);
 char **split_line(char *line);
 
-// Executor function
+// Executor functions
 int execute(char **args);
 int execute_pipeline(char **args);
+void init_signals(void);
 
 #endif
 
