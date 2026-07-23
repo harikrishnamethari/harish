@@ -24,19 +24,46 @@ char **split_line(char *line) {
     int bufsize = TOK_BUFSIZE;
     int position = 0;
     char **tokens = malloc(bufsize * sizeof(char*));
-    char *token;
 
     if (!tokens) {
         fprintf(stderr, "harish: allocation error\n");
         exit(EXIT_FAILURE);
     }
 
-    token = strtok(line, TOK_DELIM);
-    while (token != NULL) {
-        tokens[position] = token;
-        position++;
+    char *read_ptr = line;
 
-        // Reallocate memory if we exceed the buffer size
+    while (*read_ptr != '\0') {
+        // Skip whitespace
+        while (*read_ptr != '\0' && strchr(TOK_DELIM, *read_ptr)) {
+            read_ptr++;
+        }
+        if (*read_ptr == '\0') break;
+
+        // Handle operators (|, >>, >, <) as distinct tokens
+        if (*read_ptr == '|' || *read_ptr == '>' || *read_ptr == '<') {
+            int len = 1;
+            if (*read_ptr == '>' && *(read_ptr + 1) == '>') {
+                len = 2; // Handle '>>'
+            }
+            char *op = malloc(len + 1);
+            strncpy(op, read_ptr, len);
+            op[len] = '\0';
+            tokens[position++] = op;
+            read_ptr += len;
+        } else {
+            // Standard word token
+            char *start = read_ptr;
+            while (*read_ptr != '\0' && !strchr(TOK_DELIM, *read_ptr) &&
+                   *read_ptr != '|' && *read_ptr != '>' && *read_ptr != '<') {
+                read_ptr++;
+            }
+            int len = read_ptr - start;
+            char *token = malloc(len + 1);
+            strncpy(token, start, len);
+            token[len] = '\0';
+            tokens[position++] = token;
+        }
+
         if (position >= bufsize) {
             bufsize += TOK_BUFSIZE;
             tokens = realloc(tokens, bufsize * sizeof(char*));
@@ -45,8 +72,8 @@ char **split_line(char *line) {
                 exit(EXIT_FAILURE);
             }
         }
-        token = strtok(NULL, TOK_DELIM);
     }
-    tokens[position] = NULL; // execvp expects a null-terminated array
+
+    tokens[position] = NULL;
     return tokens;
 }
