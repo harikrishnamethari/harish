@@ -7,7 +7,7 @@ INC_DIR = include
 SRCS = $(wildcard $(SRC_DIR)/*.c)
 
 # Output executable name
-TARGET = mysh
+TARGET = harish
 
 all: $(TARGET)
 
