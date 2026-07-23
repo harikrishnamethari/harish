@@ -1,20 +1,140 @@
 #include "../include/shell.h"
-#include <fcntl.h>  // Required for open() and O_ flags
+#include <fcntl.h>
+
+// Helper to execute a single command (handles I/O redirection internally)
+static void execute_single_command(char **args) {
+    int i = 0;
+    int redirect_idx = -1;
+
+    while (args[i] != NULL) {
+        if (strcmp(args[i], ">") == 0) {
+            int fd = open(args[i+1], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (fd < 0) { perror("harish"); exit(EXIT_FAILURE); }
+            dup2(fd, STDOUT_FILENO);
+            close(fd);
+            if (redirect_idx == -1) redirect_idx = i;
+        }
+        else if (strcmp(args[i], ">>") == 0) {
+            int fd = open(args[i+1], O_WRONLY | O_CREAT | O_APPEND, 0644);
+            if (fd < 0) { perror("harish"); exit(EXIT_FAILURE); }
+            dup2(fd, STDOUT_FILENO);
+            close(fd);
+            if (redirect_idx == -1) redirect_idx = i;
+        }
+        else if (strcmp(args[i], "<") == 0) {
+            int fd = open(args[i+1], O_RDONLY);
+            if (fd < 0) { perror("harish"); exit(EXIT_FAILURE); }
+            dup2(fd, STDIN_FILENO);
+            close(fd);
+            if (redirect_idx == -1) redirect_idx = i;
+        }
+        i++;
+    }
+
+    if (redirect_idx != -1) {
+        args[redirect_idx] = NULL;
+    }
+
+    if (execvp(args[0], args) == -1) {
+        perror("harish");
+    }
+    exit(EXIT_FAILURE);
+}
+
+// Executes commands connected by pipes (|)
+int execute_pipeline(char **args) {
+    int i = 0;
+    int num_cmds = 0;
+
+    // Count commands split by '|'
+    while (args[i] != NULL) {
+        if (i == 0 || strcmp(args[i-1], "|") == 0) {
+            num_cmds++;
+        }
+        i++;
+    }
+
+    // Array to keep track of command start pointers
+    char ***cmds = malloc(num_cmds * sizeof(char**));
+    int cmd_idx = 0;
+    cmds[cmd_idx++] = &args[0];
+
+    i = 0;
+    while (args[i] != NULL) {
+        if (strcmp(args[i], "|") == 0) {
+            args[i] = NULL; // Terminate previous command's args
+            cmds[cmd_idx++] = &args[i+1];
+        }
+        i++;
+    }
+
+    int pipefds[2 * (num_cmds - 1)];
+    for (i = 0; i < (num_cmds - 1); i++) {
+        if (pipe(pipefds + i*2) < 0) {
+            perror("harish: pipe error");
+            free(cmds);
+            return 1;
+        }
+    }
+
+    int status;
+    pid_t pid;
+
+    for (i = 0; i < num_cmds; i++) {
+        pid = fork();
+        if (pid == 0) {
+            // If not first command, redirect stdin from previous pipe
+            if (i != 0) {
+                if (dup2(pipefds[(i - 1) * 2], STDIN_FILENO) < 0) {
+                    perror("harish");
+                    exit(EXIT_FAILURE);
+                }
+            }
+
+            // If not last command, redirect stdout to current pipe
+            if (i != num_cmds - 1) {
+                if (dup2(pipefds[i * 2 + 1], STDOUT_FILENO) < 0) {
+                    perror("harish");
+                    exit(EXIT_FAILURE);
+                }
+            }
+
+            // Close all pipe copies in child
+            for (int j = 0; j < 2 * (num_cmds - 1); j++) {
+                close(pipefds[j]);
+            }
+
+            execute_single_command(cmds[i]);
+        } else if (pid < 0) {
+            perror("harish: fork error");
+            return 1;
+        }
+    }
+
+    // Close all pipes in parent
+    for (i = 0; i < 2 * (num_cmds - 1); i++) {
+        close(pipefds[i]);
+    }
+
+    // Wait for all child processes to finish
+    for (i = 0; i < num_cmds; i++) {
+        wait(&status);
+    }
+
+    free(cmds);
+    return 1;
+}
 
 int execute(char **args) {
     if (args[0] == NULL) {
-        // An empty command was entered
         return 1;
     }
 
     // --- Built-in Commands ---
-    if (strcmp(args[0], "exit") == 0) {
-        return 0; // Returning 0 breaks the REPL loop in main
-    }
+    if (strcmp(args[0], "exit") == 0) return 0;
 
     if (strcmp(args[0], "help") == 0) {
-        printf("harish - A simple custom shell\n");
-        printf("Type program names and arguments, and hit enter.\n");
+        printf("harish - A custom shell for SDE placements\n");
         printf("Built-in commands: cd, help, exit\n");
         return 1;
     }
@@ -23,66 +143,33 @@ int execute(char **args) {
         if (args[1] == NULL) {
             fprintf(stderr, "harish: expected argument to \"cd\"\n");
         } else {
-            if (chdir(args[1]) != 0) {
-                perror("harish");
-            }
+            if (chdir(args[1]) != 0) perror("harish");
         }
         return 1;
     }
 
-    // --- System Commands ---
+    // Check if pipeline is present
+    int i = 0;
+    int has_pipe = 0;
+    while (args[i] != NULL) {
+        if (strcmp(args[i], "|") == 0) {
+            has_pipe = 1;
+            break;
+        }
+        i++;
+    }
+
+    if (has_pipe) {
+        return execute_pipeline(args);
+    }
+
+    // Single command execution without pipes
     pid_t pid = fork();
-
     if (pid == 0) {
-	// CHILD PROCESS
-        
-        int i = 0;
-        int redirect_idx = -1; // To remember where to cut off the arguments
-        
-        // Scan for redirection symbols
-        while (args[i] != NULL) {
-            if (strcmp(args[i], ">") == 0) {
-                // Open file for writing (Create if doesn't exist, truncate if it does)
-                int fd = open(args[i+1], O_WRONLY | O_CREAT | O_TRUNC, 0644);
-                if (fd < 0) { perror("harish"); exit(EXIT_FAILURE); }
-                dup2(fd, STDOUT_FILENO); // Replace standard output with the file
-                close(fd);
-                if (redirect_idx == -1) redirect_idx = i;
-            } 
-            else if (strcmp(args[i], ">>") == 0) {
-                // Open file for appending
-                int fd = open(args[i+1], O_WRONLY | O_CREAT | O_APPEND, 0644);
-                if (fd < 0) { perror("harish"); exit(EXIT_FAILURE); }
-                dup2(fd, STDOUT_FILENO);
-                close(fd);
-                if (redirect_idx == -1) redirect_idx = i;
-            } 
-            else if (strcmp(args[i], "<") == 0) {
-                // Open file for reading
-                int fd = open(args[i+1], O_RDONLY);
-                if (fd < 0) { perror("harish"); exit(EXIT_FAILURE); }
-                dup2(fd, STDIN_FILENO); // Replace standard input with the file
-                close(fd);
-                if (redirect_idx == -1) redirect_idx = i;
-            }
-            i++;
-        }
-
-        // Truncate the args array so execvp doesn't try to process ">", "<", or filenames
-        if (redirect_idx != -1) {
-            args[redirect_idx] = NULL;
-        }
-	
-	// Execute the program	
-        if (execvp(args[0], args) == -1) {
-            perror("harish");
-        }
-        exit(EXIT_FAILURE);
+        execute_single_command(args);
     } else if (pid < 0) {
-        // Error forking
         perror("harish");
     } else {
-        // Parent process: wait for the child to complete
         int status;
         do {
             waitpid(pid, &status, WUNTRACED);
