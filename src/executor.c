@@ -1,22 +1,37 @@
 #include "../include/shell.h"
 #include <fcntl.h>
 #include <signal.h>
+#include <errno.h>
 
 // Dummy handler to catch SIGINT and keep parent shell alive
 void sigint_handler(int sig) {
-    (void)sig; // Silence unused variable warning
-    printf("\n"); // Move to a new line on Ctrl+C
+    (void)sig;
+    printf("\n");
+}
+
+// Handler to reap background processes and prevent zombies
+void sigchld_handler(int sig) {
+    (void)sig;
+    int saved_errno = errno; // Save errno in case waitpid changes it
+    // WNOHANG forces waitpid to return immediately if no child has exited
+    while (waitpid(-1, NULL, WNOHANG) > 0);
+    errno = saved_errno;
 }
 
 void init_signals(void) {
     struct sigaction sa;
     sa.sa_handler = sigint_handler;
     sigemptyset(&sa.sa_mask);
-    sa.sa_flags = SA_RESTART; // Restart system calls like read()/getline() if interrupted
-
-    // Intercept SIGINT (Ctrl+C) and ignore SIGTSTP (Ctrl+Z) in parent
+    sa.sa_flags = SA_RESTART;
     sigaction(SIGINT, &sa, NULL);
     signal(SIGTSTP, SIG_IGN);
+
+    // Setup SIGCHLD to clean up background processes
+    struct sigaction sa_chld;
+    sa_chld.sa_handler = sigchld_handler;
+    sigemptyset(&sa_chld.sa_mask);
+    sa_chld.sa_flags = SA_RESTART | SA_NOCLDSTOP;
+    sigaction(SIGCHLD, &sa_chld, NULL);
 }
 
 // Helper to execute a single command (handles I/O redirection internally)
@@ -63,7 +78,7 @@ static void execute_single_command(char **args) {
 }
 
 // Executes commands connected by pipes (|)
-int execute_pipeline(char **args) {
+int execute_pipeline(char **args, int bg) {
     int i = 0;
     int num_cmds = 0;
 
@@ -137,9 +152,13 @@ int execute_pipeline(char **args) {
         close(pipefds[i]);
     }
 
-    // Wait for all child processes to finish
-    for (i = 0; i < num_cmds; i++) {
-        wait(&status);
+    // Only wait if it's not a background process
+    if (!bg) {
+        for (i = 0; i < num_cmds; i++) {
+            wait(&status);
+        }
+    } else {
+        printf("[Background Pipeline started]\n");
     }
 
     free(cmds);
@@ -168,6 +187,16 @@ int execute(char **args) {
         }
         return 1;
     }
+    
+    // Check for background execution '&'
+    int bg = 0;
+    int last_idx = 0;
+    while (args[last_idx] != NULL) last_idx++;
+    
+    if (last_idx > 0 && strcmp(args[last_idx - 1], "&") == 0) {
+        bg = 1;
+        args[last_idx - 1] = NULL; // Remove '&' so execvp doesn't see it
+    }
 
     // Check if pipeline is present
     int i = 0;
@@ -181,7 +210,7 @@ int execute(char **args) {
     }
 
     if (has_pipe) {
-        return execute_pipeline(args);
+        return execute_pipeline(args, bg);
     }
 
     // Single command execution without pipes
@@ -191,10 +220,16 @@ int execute(char **args) {
     } else if (pid < 0) {
         perror("harish");
     } else {
-        int status;
-        do {
-            waitpid(pid, &status, WUNTRACED);
-        } while (!WIFEXITED(status) && !WIFSIGNALED(status));
+        if (!bg) {
+            // Foreground process: block and wait
+            int status;
+            do {
+                waitpid(pid, &status, WUNTRACED);
+            } while (!WIFEXITED(status) && !WIFSIGNALED(status));
+        } else {
+            // Background process: print PID and return to prompt immediately
+            printf("[Background PID: %d]\n", pid);
+        }
     }
 
     return 1;
