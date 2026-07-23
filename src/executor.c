@@ -1,5 +1,23 @@
 #include "../include/shell.h"
 #include <fcntl.h>
+#include <signal.h>
+
+// Dummy handler to catch SIGINT and keep parent shell alive
+void sigint_handler(int sig) {
+    (void)sig; // Silence unused variable warning
+    printf("\n"); // Move to a new line on Ctrl+C
+}
+
+void init_signals(void) {
+    struct sigaction sa;
+    sa.sa_handler = sigint_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART; // Restart system calls like read()/getline() if interrupted
+
+    // Intercept SIGINT (Ctrl+C) and ignore SIGTSTP (Ctrl+Z) in parent
+    sigaction(SIGINT, &sa, NULL);
+    signal(SIGTSTP, SIG_IGN);
+}
 
 // Helper to execute a single command (handles I/O redirection internally)
 static void execute_single_command(char **args) {
@@ -34,6 +52,9 @@ static void execute_single_command(char **args) {
     if (redirect_idx != -1) {
         args[redirect_idx] = NULL;
     }
+
+    signal(SIGINT, SIG_DFL);
+    signal(SIGTSTP, SIG_DFL);
 
     if (execvp(args[0], args) == -1) {
         perror("harish");
