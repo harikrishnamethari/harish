@@ -54,7 +54,7 @@ char **split_line(char *line) {
             // Standard word token
             char *start = read_ptr;
             while (*read_ptr != '\0' && !strchr(TOK_DELIM, *read_ptr) &&
-                   *read_ptr != '|' && *read_ptr != '>' && *read_ptr != '<' && || *read_ptr != '&') {
+                   *read_ptr != '|' && *read_ptr != '>' && *read_ptr != '<' && *read_ptr != '&') {
                 read_ptr++;
             }
             int len = read_ptr - start;
