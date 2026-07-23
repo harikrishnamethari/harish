@@ -13,5 +13,7 @@ char **split_line(char *line);
 
 // Executor function
 int execute(char **args);
+int execute_pipeline(char **args);
 
 #endif
+
