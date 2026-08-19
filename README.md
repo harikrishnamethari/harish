@@ -107,8 +107,8 @@ harish-shell/
 Clone the repository:
 
 ```bash
-git clone https://github.com/your-username/harish-shell.git
-cd harish-shell
+git clone https://github.com/harikrishnamethari/harish.git
+cd harish
 ```
 
 Compile:
